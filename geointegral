@@ -1,0 +1,870 @@
+import sys
+import re
+import math
+import numpy as np
+import sympy as sp
+import pyqtgraph as pg
+
+from PyQt6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+    QPushButton, QListWidget, QListWidgetItem, QLabel, QLineEdit,
+    QMessageBox, QGridLayout, QFrame, QSizePolicy, QTabWidget,
+    QScrollArea, QFileDialog, QComboBox, QStackedWidget, QSpinBox,
+    QDoubleSpinBox
+)
+from PyQt6.QtGui import (
+    QFont, QColor, QPixmap, QPainter, QPen, QBrush, QPolygonF,
+    QImage, QPainterPath
+)
+from PyQt6.QtCore import Qt, QTimer, QPointF, QRectF
+from pyqtgraph import FillBetweenItem, BarGraphItem
+
+
+# ══════════════════════════════════════════════════════════════
+#  PARSER ULTRA-ROBUSTO
+# ══════════════════════════════════════════════════════════════
+def ultra_parse(raw: str) -> str:
+    e = raw.strip()
+    e = re.sub(r'^(f\s*\(\s*x\s*\)\s*=\s*|y\s*=\s*|g\s*\(\s*x\s*\)\s*=\s*|h\s*\(\s*x\s*\)\s*=\s*)',
+               '', e, flags=re.IGNORECASE)
+    sup = {'⁰':'**0','¹':'**1','²':'**2','³':'**3','⁴':'**4',
+           '⁵':'**5','⁶':'**6','⁷':'**7','⁸':'**8','⁹':'**9'}
+    for k,v in sup.items(): e=e.replace(k,v)
+    sub={'₀':'0','₁':'1','₂':'2','₃':'3','₄':'4','₅':'5','₆':'6','₇':'7','₈':'8','₉':'9'}
+    for k,v in sub.items(): e=e.replace(k,v)
+    e=e.replace('√','sqrt').replace('∛','cbrt')
+    e=e.replace('π','pi').replace('Π','pi')
+    e=e.replace('∞','oo')
+    e=e.replace('×','*').replace('÷','/').replace('·','*')
+    e=e.replace('−','-').replace('–','-')
+    for _ in range(5): e=re.sub(r'\|([^|]+)\|',r'abs(\1)',e)
+    e=re.sub(r'\\frac\s*\{([^}]+)\}\s*\{([^}]+)\}',r'((\1)/(\2))',e)
+    e=re.sub(r'\\sqrt\s*\{([^}]+)\}',r'sqrt(\1)',e)
+    e=re.sub(r'\\sqrt','sqrt',e); e=re.sub(r'\\pi','pi',e)
+    e=re.sub(r'\\infty','oo',e)
+    e=re.sub(r'\\left\s*[\(\[\|]','(',e); e=re.sub(r'\\right\s*[\)\]\|]',')',e)
+    e=re.sub(r'\\[a-zA-Z]+\s*','',e)
+    e=e.replace('{','(').replace('}',')')
+    e=re.sub(r'\bsen\b','sin',e,flags=re.IGNORECASE)
+    e=re.sub(r'\bcosec\b','1/sin',e,flags=re.IGNORECASE)
+    e=re.sub(r'\bsec\b','1/cos',e,flags=re.IGNORECASE)
+    e=re.sub(r'\btg\b','tan',e,flags=re.IGNORECASE)
+    e=re.sub(r'\bctg\b','1/tan',e,flags=re.IGNORECASE)
+    e=re.sub(r'\barctg\b','atan',e,flags=re.IGNORECASE)
+    e=re.sub(r'\barcsen\b','asin',e,flags=re.IGNORECASE)
+    e=re.sub(r'\blg\b','log10',e,flags=re.IGNORECASE)
+    e=re.sub(r'\bln\b','log',e,flags=re.IGNORECASE)
+    e=re.sub(r'\barcsin\b','asin',e,flags=re.IGNORECASE)
+    e=re.sub(r'\barccos\b','acos',e,flags=re.IGNORECASE)
+    e=re.sub(r'\barctan\b','atan',e,flags=re.IGNORECASE)
+    e=re.sub(r'cbrt\s*\(([^)]+)\)',r'((\1)**(1/3))',e)
+    e=re.sub(r'log\s*_\s*(\w+)\s*\(',r'log(\1,',e)
+    e=e.replace('^','**')
+    e=re.sub(r'(\d)([xX])',r'\1*\2',e)
+    e=re.sub(r'(\d)(sin|cos|tan|asin|acos|atan|sinh|cosh|tanh|sqrt|log|exp|abs|pi|oo)',r'\1*\2',e)
+    e=re.sub(r'([xX])(\d)',r'\1**\2',e)
+    e=re.sub(r'\)\s*\(',r')*(',e)
+    e=re.sub(r'\)\s*([a-df-wyzA-Z])',r')*\1',e)
+    e=re.sub(r'(\d)\s*\(',r'\1*(',e)
+    e=re.sub(r'(?<![a-df-zA-Z])e(?![a-df-zA-Z])','E',e)
+    e=re.sub(r'\bX\b','x',e)
+    return e
+
+def try_parse(raw):
+    converted=ultra_parse(raw)
+    x=sp.Symbol('x')
+    ns={'x':x,'pi':sp.pi,'E':sp.E,'oo':sp.oo,
+        'sin':sp.sin,'cos':sp.cos,'tan':sp.tan,
+        'asin':sp.asin,'acos':sp.acos,'atan':sp.atan,
+        'sinh':sp.sinh,'cosh':sp.cosh,'tanh':sp.tanh,
+        'sqrt':sp.sqrt,'log':sp.log,'log10':lambda z:sp.log(z,10),
+        'exp':sp.exp,'abs':sp.Abs,
+        'floor':sp.floor,'ceiling':sp.ceiling,
+        'factorial':sp.factorial,'gamma':sp.gamma}
+    expr=sp.sympify(converted,locals=ns)
+    return x,expr
+
+def pretty_expr(raw):
+    s=raw.strip()
+    s=re.sub(r'^(f\s*\(x\)\s*=\s*|y\s*=\s*)','',s,flags=re.IGNORECASE)
+    s=re.sub(r'\*\*(\d+)',lambda m:_to_sup(m.group(1)),s)
+    s=re.sub(r'\*\*\(([^)]+)\)',r'^(\1)',s)
+    s=re.sub(r'(\d)\*([xX])',r'\1\2',s)
+    s=s.replace('*','·')
+    s=s.replace('sqrt','√').replace('log','ln')
+    s=s.replace('asin','arcsin').replace('acos','arccos').replace('atan','arctan')
+    s=s.replace('pi','π').replace(' E ',' e ').replace('E','e')
+    return s
+
+def _to_sup(n):
+    m={'0':'⁰','1':'¹','2':'²','3':'³','4':'⁴','5':'⁵','6':'⁶','7':'⁷','8':'⁸','9':'⁹'}
+    return ''.join(m.get(c,c) for c in n)
+
+def _short_error(err):
+    if 'SyntaxError' in err or 'invalid' in err.lower(): return "Revisa paréntesis o sintaxis"
+    if 'not defined' in err or 'NameError' in err:
+        bad=re.findall(r"name '(\w+)'",err)
+        return f"Símbolo desconocido: {bad[0] if bad else '?'}"
+    return err[:70]
+
+
+# ══════════════════════════════════════════════════════════════
+#  WIDGET ENTRADA FUNCIÓN (estilo GeoGebra)
+# ══════════════════════════════════════════════════════════════
+class FuncEntryWidget(QFrame):
+    def __init__(self, color="#1a73e8", parent=None):
+        super().__init__(parent)
+        self.color=color
+        self.setFixedHeight(44)
+        self.setStyleSheet(f"QFrame{{background:#fff;border-left:4px solid {color};"
+                           f"border-top:1px solid #e0e0e0;border-bottom:1px solid #e0e0e0;"
+                           f"border-right:1px solid #e0e0e0;border-radius:0px 7px 7px 0px;}}")
+        lay=QHBoxLayout(self); lay.setContentsMargins(10,4,10,4)
+        prefix=QLabel("f(x) =")
+        prefix.setStyleSheet(f"color:{color};font-weight:700;font-size:14px;border:none;")
+        self.lbl=QLabel("—")
+        self.lbl.setStyleSheet("color:#202124;font-size:14px;border:none;")
+        self.lbl.setTextFormat(Qt.TextFormat.RichText)
+        lay.addWidget(prefix); lay.addWidget(self.lbl,stretch=1)
+
+    def set_expression(self, raw):
+        pretty=pretty_expr(raw)
+        html=re.sub(r'([⁰¹²³⁴⁵⁶⁷⁸⁹]+)',r'<sup>\1</sup>',pretty)
+        self.lbl.setText(html)
+
+
+# ══════════════════════════════════════════════════════════════
+#  CANVAS PARA DIBUJAR SOBRE LA IMAGEN
+# ══════════════════════════════════════════════════════════════
+class ImageCanvas(QWidget):
+    """Widget donde se muestra la imagen y se trazan puntos con el mouse."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumSize(600, 500)
+        self.setCursor(Qt.CursorShape.CrossCursor)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+        self.pixmap      = None   # imagen original
+        self.scaled_pix  = None   # imagen escalada al widget
+        self.points      = []     # lista de QPointF en coords de imagen
+        self.scale_x     = 1.0
+        self.scale_y     = 1.0
+        self.offset_x    = 0.0
+        self.offset_y    = 0.0
+        self.closed      = False  # ¿polígono cerrado?
+
+        self.setStyleSheet("background:#e8eaed; border-radius:8px;")
+
+    def load_image(self, path):
+        self.pixmap=QPixmap(path)
+        self.points=[]; self.closed=False
+        self._recompute_scale()
+        self.update()
+
+    def _recompute_scale(self):
+        if not self.pixmap: return
+        w,h=self.width(),self.height()
+        iw,ih=self.pixmap.width(),self.pixmap.height()
+        self.scale_x=w/iw; self.scale_y=h/ih
+        s=min(self.scale_x,self.scale_y)
+        self.scale_x=s; self.scale_y=s
+        self.offset_x=(w-iw*s)/2
+        self.offset_y=(h-ih*s)/2
+
+    def resizeEvent(self,e):
+        self._recompute_scale(); self.update()
+
+    def _img_to_widget(self,px,py):
+        return QPointF(px*self.scale_x+self.offset_x,
+                       py*self.scale_y+self.offset_y)
+
+    def _widget_to_img(self,wx,wy):
+        return ((wx-self.offset_x)/self.scale_x,
+                (wy-self.offset_y)/self.scale_y)
+
+    def mousePressEvent(self, e):
+        if self.pixmap is None: return
+        if e.button()==Qt.MouseButton.LeftButton and not self.closed:
+            ix,iy=self._widget_to_img(e.position().x(),e.position().y())
+            iw,ih=self.pixmap.width(),self.pixmap.height()
+            if 0<=ix<=iw and 0<=iy<=ih:
+                # Si clic cerca del primer punto → cerrar polígono
+                if len(self.points)>=3:
+                    fp=self._img_to_widget(*self.points[0])
+                    dist=math.hypot(e.position().x()-fp.x(),e.position().y()-fp.y())
+                    if dist<14:
+                        self.closed=True
+                        self.update(); return
+                self.points.append((ix,iy))
+                self.update()
+        elif e.button()==Qt.MouseButton.RightButton and self.points:
+            self.points.pop()
+            self.closed=False
+            self.update()
+
+    def paintEvent(self, e):
+        p=QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        # Fondo
+        p.fillRect(self.rect(), QColor("#e8eaed"))
+
+        if self.pixmap:
+            iw,ih=self.pixmap.width(),self.pixmap.height()
+            dest=QRectF(self.offset_x,self.offset_y,iw*self.scale_x,ih*self.scale_y)
+            p.drawPixmap(dest.toRect(), self.pixmap)
+
+        if not self.points: return
+
+        wpts=[self._img_to_widget(px,py) for px,py in self.points]
+
+        # Polígono relleno si está cerrado
+        if self.closed and len(wpts)>=3:
+            poly=QPolygonF(wpts+[wpts[0]])
+            p.setBrush(QBrush(QColor(26,115,232,55)))
+            p.setPen(QPen(QColor("#1a73e8"),2))
+            p.drawPolygon(poly)
+        else:
+            # Líneas de contorno
+            p.setPen(QPen(QColor("#1a73e8"),2))
+            for i in range(len(wpts)-1):
+                p.drawLine(wpts[i],wpts[i+1])
+            # Línea punteada hasta cursor (guía)
+
+        # Puntos
+        for i,wp in enumerate(wpts):
+            if i==0:
+                # Primer punto: círculo verde (indica que ahí se cierra)
+                p.setBrush(QBrush(QColor("#188038") if not self.closed else QColor("#1a73e8")))
+                p.setPen(QPen(QColor("white"),2))
+                p.drawEllipse(wp,8,8)
+            else:
+                p.setBrush(QBrush(QColor("#1a73e8")))
+                p.setPen(QPen(QColor("white"),1.5))
+                p.drawEllipse(wp,5,5)
+
+            # Número del punto
+            p.setPen(QPen(QColor("white")))
+            p.setFont(QFont("Segoe UI",8,QFont.Weight.Bold))
+            p.drawText(QRectF(wp.x()-5,wp.y()-5,10,10),
+                       Qt.AlignmentFlag.AlignCenter, str(i+1))
+
+        p.end()
+
+    def clear(self):
+        self.points=[]; self.closed=False; self.update()
+
+    def shoelace_pixels(self):
+        """Área en píxeles² usando fórmula de Gauss/Shoelace."""
+        pts=self.points
+        if len(pts)<3: return 0.0
+        n=len(pts)
+        area=0.0
+        for i in range(n):
+            x1,y1=pts[i]; x2,y2=pts[(i+1)%n]
+            area+=x1*y2-x2*y1
+        return abs(area)/2.0
+
+
+# ══════════════════════════════════════════════════════════════
+#  PESTAÑA ÁREA POR IMAGEN
+# ══════════════════════════════════════════════════════════════
+class AreaImageTab(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._img_path = None
+
+        root=QHBoxLayout(self); root.setContentsMargins(0,0,0,0); root.setSpacing(0)
+
+        # ── Panel de control (izquierda) ──────────────────────
+        ctrl=QFrame()
+        ctrl.setFixedWidth(300)
+        ctrl.setStyleSheet("background:#f8f9fa; border-right:1px solid #e0e0e0;")
+        cl=QVBoxLayout(ctrl); cl.setContentsMargins(16,16,16,16); cl.setSpacing(12)
+
+        # Título
+        t=QLabel("Área por imagen")
+        t.setFont(QFont("Segoe UI",15,QFont.Weight.Bold))
+        t.setStyleSheet("color:#1a73e8;"); t.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        cl.addWidget(t)
+
+        # Cargar imagen
+        btn_load=QPushButton("📂  Cargar imagen")
+        btn_load.setStyleSheet("background:#1a73e8;color:white;border:none;"
+                               "border-radius:8px;padding:10px;font-weight:700;font-size:13px;")
+        btn_load.clicked.connect(self._load_image)
+        cl.addWidget(btn_load)
+
+        # Instrucciones
+        instruc=QLabel(
+            "<b>Instrucciones:</b><br>"
+            "① Carga una imagen (lago, mapa, plano…)<br>"
+            "② Haz clic para marcar puntos en el borde<br>"
+            "③ Cierra el polígono haciendo clic en el <span style='color:#188038'>●</span> verde<br>"
+            "④ Configura la escala real y calcula<br><br>"
+            "<b>Clic derecho</b> para borrar el último punto"
+        )
+        instruc.setStyleSheet("font-size:11.5px; color:#3c4043; background:#e8f0fe;"
+                              "border-radius:7px; padding:10px; line-height:1.5;")
+        instruc.setWordWrap(True)
+        instruc.setTextFormat(Qt.TextFormat.RichText)
+        cl.addWidget(instruc)
+
+        # Escala real
+        cl.addWidget(self._sep("ESCALA REAL"))
+        sc_lay=QGridLayout(); sc_lay.setSpacing(7)
+
+        lbl_ref=QLabel("Ref. en imagen (px):")
+        lbl_ref.setStyleSheet("font-size:12px; color:#3c4043;")
+        self.spin_ref=QDoubleSpinBox()
+        self.spin_ref.setRange(1,99999); self.spin_ref.setValue(100)
+        self.spin_ref.setDecimals(1)
+        self.spin_ref.setStyleSheet("padding:5px; border:1.5px solid #dadce0; border-radius:6px;")
+
+        lbl_real=QLabel("Distancia real:")
+        lbl_real.setStyleSheet("font-size:12px; color:#3c4043;")
+        self.spin_real=QDoubleSpinBox()
+        self.spin_real.setRange(0.0001,9999999); self.spin_real.setValue(100)
+        self.spin_real.setDecimals(4)
+        self.spin_real.setStyleSheet("padding:5px; border:1.5px solid #dadce0; border-radius:6px;")
+
+        lbl_unit=QLabel("Unidad:")
+        lbl_unit.setStyleSheet("font-size:12px; color:#3c4043;")
+        self.combo_unit=QComboBox()
+        self.combo_unit.addItems(["m","km","cm","mm","ft","yd","mi"])
+        self.combo_unit.setStyleSheet("padding:5px; border:1.5px solid #dadce0; border-radius:6px;")
+
+        sc_lay.addWidget(lbl_ref,0,0); sc_lay.addWidget(self.spin_ref,0,1)
+        sc_lay.addWidget(lbl_real,1,0); sc_lay.addWidget(self.spin_real,1,1)
+        sc_lay.addWidget(lbl_unit,2,0); sc_lay.addWidget(self.combo_unit,2,1)
+        cl.addLayout(sc_lay)
+
+        # Botones
+        btn_calc=QPushButton("📐  Calcular Área")
+        btn_calc.setStyleSheet("background:#188038;color:white;border:none;"
+                               "border-radius:8px;padding:10px;font-weight:700;font-size:13px;")
+        btn_calc.clicked.connect(self._calcular)
+        cl.addWidget(btn_calc)
+
+        btn_clear=QPushButton("🗑  Borrar puntos")
+        btn_clear.setStyleSheet("background:#fce8e6;color:#c5221f;border:1px solid #fad2cf;"
+                                "border-radius:8px;padding:9px;font-weight:600;")
+        btn_clear.clicked.connect(self._clear)
+        cl.addWidget(btn_clear)
+
+        # Resultado
+        self.lbl_result=QLabel("—")
+        self.lbl_result.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_result.setWordWrap(True)
+        self.lbl_result.setTextFormat(Qt.TextFormat.RichText)
+        self.lbl_result.setStyleSheet(
+            "font-size:14px; font-weight:600; color:#202124;"
+            "background:#ffffff; border:1.5px solid #dadce0;"
+            "border-radius:8px; padding:12px;")
+        cl.addWidget(self.lbl_result)
+
+        # Info puntos
+        self.lbl_pts=QLabel("Puntos marcados: 0")
+        self.lbl_pts.setStyleSheet("font-size:11px; color:#5f6368; text-align:center;")
+        self.lbl_pts.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        cl.addWidget(self.lbl_pts)
+
+        cl.addStretch()
+        root.addWidget(ctrl)
+
+        # ── Canvas de imagen (derecha) ────────────────────────
+        canvas_frame=QFrame()
+        canvas_frame.setStyleSheet("background:#d0d5dd;")
+        cf_lay=QVBoxLayout(canvas_frame); cf_lay.setContentsMargins(10,10,10,10)
+
+        self.canvas=ImageCanvas()
+        self.canvas.mousePressEvent_orig=self.canvas.mousePressEvent
+        # Interceptar para actualizar contador
+        def _mp(e, _orig=self.canvas.mousePressEvent):
+            _orig(e)
+            self.lbl_pts.setText(f"Puntos marcados: {len(self.canvas.points)}"
+                                  + ("  ✓ cerrado" if self.canvas.closed else ""))
+        self.canvas.mousePressEvent=_mp
+
+        cf_lay.addWidget(self.canvas)
+
+        # Placeholder cuando no hay imagen
+        self.lbl_placeholder=QLabel("📷  Carga una imagen para comenzar\n\n"
+                                    "Formatos: PNG, JPG, BMP, TIFF")
+        self.lbl_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_placeholder.setStyleSheet(
+            "font-size:15px; color:#5f6368; font-weight:500;")
+        cf_lay.addWidget(self.lbl_placeholder)
+        self.lbl_placeholder.setVisible(True)
+        self.canvas.setVisible(False)
+
+        root.addWidget(canvas_frame, stretch=1)
+
+    def _sep(self, txt):
+        l=QLabel(txt)
+        l.setStyleSheet("color:#5f6368;font-size:10px;font-weight:700;letter-spacing:0.5px;")
+        return l
+
+    def _load_image(self):
+        path,_=QFileDialog.getOpenFileName(
+            self, "Abrir imagen", "",
+            "Imágenes (*.png *.jpg *.jpeg *.bmp *.tiff *.tif *.webp)")
+        if not path: return
+        self._img_path=path
+        self.canvas.load_image(path)
+        self.canvas.setVisible(True)
+        self.lbl_placeholder.setVisible(False)
+        self.lbl_result.setText("Imagen cargada. Empieza a marcar puntos.")
+        self.lbl_pts.setText("Puntos marcados: 0")
+
+    def _calcular(self):
+        pts=self.canvas.points
+        if len(pts)<3:
+            QMessageBox.warning(self,"Pocos puntos",
+                "Necesitas al menos 3 puntos para calcular un área.\n"
+                "Haz clic sobre el borde del objeto en la imagen.")
+            return
+
+        area_px=self.canvas.shoelace_pixels()
+
+        # Escala: (real / ref_px)² → px² a unidad²
+        ref_px   = self.spin_ref.value()
+        real_val = self.spin_real.value()
+        unit     = self.combo_unit.currentText()
+
+        scale = (real_val / ref_px) ** 2   # (unidad/px)²
+        area_real = area_px * scale
+
+        # Formateo inteligente
+        if area_real >= 1e9:
+            display = f"{area_real/1e6:.4f} M{unit}²"
+        elif area_real >= 1e6:
+            display = f"{area_real/1e6:.4f} M{unit}²"
+        elif area_real >= 1000:
+            display = f"{area_real/1000:.4f} k{unit}²"
+        else:
+            display = f"{area_real:.4f} {unit}²"
+
+        self.lbl_result.setText(
+            f"<div style='text-align:center'>"
+            f"<span style='font-size:11px;color:#5f6368;'>ÁREA CALCULADA</span><br>"
+            f"<span style='font-size:22px;color:#1a73e8;font-weight:800;'>{display}</span><br>"
+            f"<span style='font-size:10px;color:#80868b;'>"
+            f"{area_px:,.1f} px²  ·  {len(pts)} puntos</span>"
+            f"</div>"
+        )
+
+    def _clear(self):
+        self.canvas.clear()
+        self.lbl_pts.setText("Puntos marcados: 0")
+        self.lbl_result.setText("—")
+
+
+# ══════════════════════════════════════════════════════════════
+#  VENTANA PRINCIPAL
+# ══════════════════════════════════════════════════════════════
+class GeoIntegral(QMainWindow):
+
+    COLORS=["#1a73e8","#d93025","#188038","#e37400",
+            "#9333ea","#12b5cb","#be123c","#65a30d"]
+
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("GeoIntegral v2")
+        self.resize(1600,980)
+        self.color_index=0
+        self._preview_item=None
+        self._saved_entries=[]
+
+        # Timers primero
+        self._debounce=QTimer(); self._debounce.setSingleShot(True)
+        self._debounce.setInterval(320); self._debounce.timeout.connect(self._preview_rt)
+        self._debounce_params=QTimer(); self._debounce_params.setSingleShot(True)
+        self._debounce_params.setInterval(500); self._debounce_params.timeout.connect(lambda:None)
+
+        self._apply_styles()
+
+        # Widget central con tabs principales
+        central=QWidget(); self.setCentralWidget(central)
+        root=QVBoxLayout(central); root.setContentsMargins(0,0,0,0); root.setSpacing(0)
+
+        # Barra superior con tabs de modo
+        self.main_tabs=QTabWidget()
+        self.main_tabs.setTabPosition(QTabWidget.TabPosition.North)
+        self.main_tabs.setStyleSheet("""
+            QTabWidget::pane{border:none; background:#ffffff;}
+            QTabBar::tab{
+                background:#f8f9fa; color:#5f6368;
+                padding:10px 28px; font-weight:600; font-size:13px;
+                border:none; border-bottom:3px solid transparent;
+            }
+            QTabBar::tab:selected{
+                background:#ffffff; color:#1a73e8;
+                border-bottom:3px solid #1a73e8;
+            }
+            QTabBar::tab:hover{background:#e8f0fe; color:#1a73e8;}
+            QTabBar{background:#f8f9fa; border-bottom:1px solid #e0e0e0;}
+        """)
+
+        # Tab 1: Calculadora de integrales
+        self.tab_calc=QWidget()
+        self._build_calc_tab()
+        self.main_tabs.addTab(self.tab_calc,"  📈  Calculadora de Integrales  ")
+
+        # Tab 2: Área por imagen
+        self.tab_img=AreaImageTab()
+        self.main_tabs.addTab(self.tab_img,"  📷  Área por Imagen  ")
+
+        root.addWidget(self.main_tabs)
+
+        self.input_func.textChanged.connect(self._debounce.start)
+
+    # ─────────────────────────────────────────
+    #  ESTILOS
+    # ─────────────────────────────────────────
+    def _apply_styles(self):
+        self.setStyleSheet("""
+        *{font-family:'Segoe UI',sans-serif;font-size:13px;}
+        QMainWindow,QWidget{background:#ffffff;color:#202124;}
+        QFrame#sidebar{background:#f8f9fa;border-right:1px solid #e0e0e0;}
+        QLineEdit#funcInput{
+            font-family:'Segoe UI',sans-serif;font-size:15px;
+            padding:10px 12px;border:2px solid #1a73e8;
+            border-radius:8px;background:#ffffff;color:#202124;}
+        QLineEdit#funcInput[valid="false"]{border-color:#d93025;background:#fff8f7;}
+        QLineEdit#funcInput[valid="true"]{border-color:#188038;}
+        QLineEdit{padding:7px 10px;border:1.5px solid #dadce0;border-radius:6px;background:#fff;}
+        QLineEdit:focus{border-color:#1a73e8;}
+        QPushButton#btnAdd{background:#1a73e8;color:white;border:none;
+            border-radius:8px;padding:10px 14px;font-weight:700;font-size:13px;}
+        QPushButton#btnAdd:hover{background:#1557b0;}
+        QPushButton#btnClear{background:#fce8e6;color:#c5221f;
+            border:1px solid #fad2cf;border-radius:8px;padding:10px;font-weight:600;}
+        QPushButton#btnClear:hover{background:#fadbd8;}
+        QTabWidget::pane{border:1px solid #dadce0;border-radius:0px 7px 7px 7px;background:#fff;}
+        QTabBar::tab{background:#f1f3f4;color:#5f6368;padding:7px 16px;font-weight:600;
+            font-size:12px;border:1px solid #dadce0;border-bottom:none;
+            border-radius:6px 6px 0px 0px;margin-right:2px;}
+        QTabBar::tab:selected{background:#fff;color:#1a73e8;border-bottom:2px solid #1a73e8;}
+        QTabBar::tab:hover{background:#e8f0fe;color:#1a73e8;}
+        QPushButton.key{background:#fff;color:#202124;border:1px solid #dadce0;
+            border-radius:6px;font-size:13px;padding:7px 4px;}
+        QPushButton.key:hover{background:#e8f0fe;border-color:#1a73e8;color:#1a73e8;}
+        QPushButton.key:pressed{background:#d2e3fc;}
+        QPushButton.key-fn{background:#f0f4ff;color:#1a73e8;border:1px solid #c5d9f8;
+            border-radius:6px;font-size:12px;padding:7px 4px;font-weight:600;}
+        QPushButton.key-fn:hover{background:#e8f0fe;}
+        QPushButton.key-del{background:#fce8e6;color:#c5221f;border:1px solid #fad2cf;
+            border-radius:6px;font-size:14px;padding:7px 8px;font-weight:700;}
+        QPushButton.key-del:hover{background:#fadbd8;}
+        """)
+
+    # ─────────────────────────────────────────
+    #  TAB CALCULADORA
+    # ─────────────────────────────────────────
+    def _build_calc_tab(self):
+        lay=QHBoxLayout(self.tab_calc); lay.setContentsMargins(0,0,0,0); lay.setSpacing(0)
+        lay.addWidget(self._build_sidebar())
+        lay.addWidget(self._build_graph(),stretch=1)
+
+    def _build_sidebar(self):
+        sb=QFrame(); sb.setObjectName("sidebar"); sb.setFixedWidth(410)
+        lay=QVBoxLayout(sb); lay.setContentsMargins(14,14,14,14); lay.setSpacing(10)
+
+        t=QLabel("GeoIntegral v2")
+        t.setFont(QFont("Segoe UI",17,QFont.Weight.Bold))
+        t.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        t.setStyleSheet("color:#1a73e8; padding:4px 0;")
+        lay.addWidget(t)
+
+        lay.addWidget(self._lbl("FUNCIÓN f(x)"))
+        self.input_func=QLineEdit()
+        self.input_func.setObjectName("funcInput")
+        self.input_func.setPlaceholderText("Escribe o pega cualquier función…  ej: x^2 - 3x")
+        self.input_func.returnPressed.connect(self.save_function)
+        lay.addWidget(self.input_func)
+
+        self.lbl_status=QLabel("Escribe una función para comenzar")
+        self.lbl_status.setStyleSheet(
+            "font-size:11px;color:#5f6368;background:#f1f3f4;border-radius:5px;padding:3px 8px;")
+        lay.addWidget(self.lbl_status)
+
+        rb=QHBoxLayout(); rb.setSpacing(8)
+        self.btn_add=QPushButton("✚  Agregar función")
+        self.btn_add.setObjectName("btnAdd"); self.btn_add.clicked.connect(self.save_function)
+        btn_clr=QPushButton("🗑  Limpiar Todo")
+        btn_clr.setObjectName("btnClear"); btn_clr.clicked.connect(self.clear_graph)
+        rb.addWidget(self.btn_add); rb.addWidget(btn_clr)
+        lay.addLayout(rb)
+
+        lay.addWidget(self._lbl("FUNCIONES"))
+        self.funcs_container=QVBoxLayout(); self.funcs_container.setSpacing(4)
+        fw=QWidget(); fw.setLayout(self.funcs_container)
+        fw.setStyleSheet("background:transparent;")
+        sc=QScrollArea(); sc.setWidget(fw); sc.setWidgetResizable(True)
+        sc.setMaximumHeight(110)
+        sc.setStyleSheet("border:1px solid #dadce0;border-radius:7px;background:#fff;")
+        lay.addWidget(sc)
+
+        lay.addWidget(self._lbl("TECLADO"))
+        lay.addWidget(self._build_keyboard_tabs())
+
+        lay.addWidget(self._lbl("PARÁMETROS"))
+        pg_lay=QGridLayout(); pg_lay.setSpacing(7)
+        for i,(lbl,attr,val) in enumerate([
+            ("  a  =","input_a","0"),("  b  =","input_b","4"),("  n  =","input_n","12")]):
+            l=QLabel(lbl); l.setStyleSheet("font-weight:600;font-size:12px;color:#5f6368;")
+            w=QLineEdit(val); w.setMaximumWidth(75)
+            setattr(self,attr,w)
+            pg_lay.addWidget(l,i,0); pg_lay.addWidget(w,i,1)
+        lay.addLayout(pg_lay)
+
+        lay.addWidget(self._lbl("OPERACIONES"))
+        og=QGridLayout(); og.setSpacing(7)
+        OP=("QPushButton{background:#fff;color:#3c4043;border:1.5px solid #dadce0;"
+            "border-radius:7px;padding:8px;font-weight:500;}"
+            "QPushButton:hover{background:#f1f3f4;border-color:#bdc1c6;}")
+        for txt,slot,r,c in [
+            ("∫  Integral Exacta",self.calcular_integral,0,0),
+            ("⬛  Sombrar Área",self.mostrar_area,0,1),
+            ("▭  Suma Riemann",self.calcular_riemann,1,0),
+            ("⌒  Regla Trapecio",self.calcular_trapecio,1,1)]:
+            b=QPushButton(txt); b.setStyleSheet(OP); b.clicked.connect(slot); og.addWidget(b,r,c)
+        lay.addLayout(og)
+        lay.addStretch()
+        return sb
+
+    def _lbl(self,txt):
+        l=QLabel(txt)
+        l.setStyleSheet("color:#5f6368;font-size:10px;font-weight:700;letter-spacing:0.5px;")
+        return l
+
+    # ─────────────────────────────────────────
+    #  TECLADO CON TABS
+    # ─────────────────────────────────────────
+    def _build_keyboard_tabs(self):
+        tabs=QTabWidget(); tabs.setFixedHeight(210)
+        t1=QWidget(); g1=QGridLayout(t1); g1.setSpacing(4); g1.setContentsMargins(6,6,6,6)
+        keys_123=[
+            [("7","7"),("8","8"),("9","9"),("÷","/"),("( )","()")],
+            [("4","4"),("5","5"),("6","6"),("×","*"),("xⁿ","**")],
+            [("1","1"),("2","2"),("3","3"),("−","-"),("x²","**2")],
+            [("0","0"),(".","."),("+","+"),(  "=","="),("x³","**3")],
+        ]
+        for r,row in enumerate(keys_123):
+            for c,(lbl,ins) in enumerate(row): g1.addWidget(self._key(lbl,ins,"key"),r,c)
+        g1.addWidget(self._key("⌫","__bs__","key-del"),0,5,2,1)
+        g1.addWidget(self._key("AC","__ac__","key-del"),2,5,2,1)
+        tabs.addTab(t1,"  123  ")
+
+        t2=QWidget(); g2=QGridLayout(t2); g2.setSpacing(4); g2.setContentsMargins(6,6,6,6)
+        keys_fx=[
+            [("sin","sin("),("cos","cos("),("tan","tan("),("π","π"),("e","e")],
+            [("sin⁻¹","asin("),("cos⁻¹","acos("),("tan⁻¹","atan("),("√","√("),("∛","∛(")],
+            [("ln","ln("),("log","log10("),("eˣ","exp("),("| |","|"),("∞","∞")],
+            [("sinh","sinh("),("cosh","cosh("),("tanh","tanh("),("⌊x⌋","floor("),("⌈x⌉","ceiling(")],
+        ]
+        for r,row in enumerate(keys_fx):
+            for c,(lbl,ins) in enumerate(row): g2.addWidget(self._key(lbl,ins,"key-fn"),r,c)
+        tabs.addTab(t2,"  f(x)  ")
+
+        t3=QWidget(); g3=QGridLayout(t3); g3.setSpacing(4); g3.setContentsMargins(6,6,6,6)
+        keys_abc=[
+            [("x","x"),("y","y"),("a","a"),("b","b"),("c","c")],
+            [("(","("),(")",")"),(",",","),(  "^","**"),("/","/")],
+            [("α","α"),("β","β"),("γ","γ"),("θ","θ"),("λ","λ")],
+            [("Σ","sum("),("Π","product("),("∫","integral("),("∂","diff("),("∀","forall")],
+        ]
+        for r,row in enumerate(keys_abc):
+            for c,(lbl,ins) in enumerate(row): g3.addWidget(self._key(lbl,ins,"key"),r,c)
+        tabs.addTab(t3,"  ABC  ")
+        return tabs
+
+    def _key(self,label,insert,cls):
+        b=QPushButton(label)
+        b.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Expanding)
+        b.setFont(QFont("Segoe UI",12))
+        styles={
+            "key":("QPushButton{background:#fff;color:#202124;border:1px solid #dadce0;border-radius:6px;font-size:13px;}"
+                   "QPushButton:hover{background:#e8f0fe;border-color:#1a73e8;color:#1a73e8;}"
+                   "QPushButton:pressed{background:#d2e3fc;}"),
+            "key-fn":("QPushButton{background:#f0f4ff;color:#1a73e8;border:1px solid #c5d9f8;border-radius:6px;font-size:12px;font-weight:600;}"
+                      "QPushButton:hover{background:#e8f0fe;}QPushButton:pressed{background:#d2e3fc;}"),
+            "key-del":("QPushButton{background:#fce8e6;color:#c5221f;border:1px solid #fad2cf;border-radius:6px;font-size:14px;font-weight:700;}"
+                       "QPushButton:hover{background:#fadbd8;}QPushButton:pressed{background:#f5c6c2;}"),
+        }
+        b.setStyleSheet(styles.get(cls,styles["key"]))
+        b.clicked.connect(lambda _,t=insert:self._on_key(t))
+        return b
+
+    def _on_key(self,ins):
+        if ins=="__bs__":
+            p=self.input_func.cursorPosition()
+            if p>0:
+                t=self.input_func.text()
+                self.input_func.setText(t[:p-1]+t[p:])
+                self.input_func.setCursorPosition(p-1)
+        elif ins=="__ac__": self.input_func.clear()
+        elif ins=="()":
+            self._insert("()"); self.input_func.setCursorPosition(self.input_func.cursorPosition()-1)
+        else: self._insert(ins)
+        self.input_func.setFocus()
+
+    def _insert(self,txt):
+        p=self.input_func.cursorPosition(); c=self.input_func.text()
+        self.input_func.setText(c[:p]+txt+c[p:])
+        self.input_func.setCursorPosition(p+len(txt))
+
+    # ─────────────────────────────────────────
+    #  GRÁFICO
+    # ─────────────────────────────────────────
+    def _build_graph(self):
+        self.graph=pg.PlotWidget()
+        self.graph.setBackground("#ffffff")
+        self.graph.showGrid(x=True,y=True,alpha=0.30)
+        for ax in('bottom','left'):
+            self.graph.getAxis(ax).setPen('#70757a')
+            self.graph.getAxis(ax).setTextPen('#202124')
+        self._init_axes()
+        return self.graph
+
+    def _init_axes(self):
+        self._ax=pg.InfiniteLine(pos=0,angle=0, pen=pg.mkPen('#202124',width=1.8))
+        self._ay=pg.InfiniteLine(pos=0,angle=90,pen=pg.mkPen('#202124',width=1.8))
+        self.graph.addItem(self._ax); self.graph.addItem(self._ay)
+        self.graph.setXRange(-10,10); self.graph.setYRange(-10,10)
+
+    # ─────────────────────────────────────────
+    #  PREVIEW TIEMPO REAL
+    # ─────────────────────────────────────────
+    def _preview_rt(self):
+        raw=self.input_func.text().strip()
+        if self._preview_item is not None:
+            try: self.graph.removeItem(self._preview_item)
+            except: pass
+            self._preview_item=None
+        if not raw:
+            self._status("Escribe o pega una función","n"); self._set_valid(None); return
+        try:
+            x,expr=try_parse(raw)
+            f=sp.lambdify(x,expr,modules=["numpy"])
+            X=np.linspace(-50,50,4000)
+            with np.errstate(all='ignore'):
+                Y=np.array(f(X),dtype=float)
+            Y[~np.isfinite(Y)]=np.nan
+            self._preview_item=self.graph.plot(
+                X,Y,connect='finite',
+                pen=pg.mkPen(color=(26,115,232,170),width=2.5,style=Qt.PenStyle.DashLine))
+            pretty=pretty_expr(raw)
+            self._status(f"✓  f(x) = {pretty}  —  Enter para fijar","ok")
+            self._set_valid(True)
+        except Exception as ex:
+            self._status(f"⚠  {_short_error(str(ex))}","err")
+            self._set_valid(False)
+
+    def _status(self,msg,kind):
+        c={"ok":"color:#188038;background:#e6f4ea;",
+           "err":"color:#c5221f;background:#fce8e6;",
+           "n":"color:#5f6368;background:#f1f3f4;"}
+        self.lbl_status.setText(msg)
+        self.lbl_status.setStyleSheet(f"font-size:11px;border-radius:5px;padding:3px 8px;{c.get(kind,c['n'])}")
+
+    def _set_valid(self,v):
+        val={True:"true",False:"false",None:""}[v]
+        self.input_func.setProperty("valid",val)
+        self.input_func.style().unpolish(self.input_func)
+        self.input_func.style().polish(self.input_func)
+
+    def save_function(self):
+        raw=self.input_func.text().strip()
+        if not raw: return
+        try:
+            x,expr=try_parse(raw)
+            f=sp.lambdify(x,expr,modules=["numpy"])
+            X=np.linspace(-50,50,5000)
+            with np.errstate(all='ignore'):
+                Y=np.array(f(X),dtype=float)
+            Y[~np.isfinite(Y)]=np.nan
+            color=self.COLORS[self.color_index%len(self.COLORS)]
+            plot_item=self.graph.plot(X,Y,pen=pg.mkPen(color=color,width=2.5),connect='finite')
+            entry=FuncEntryWidget(color); entry.set_expression(raw)
+            self.funcs_container.addWidget(entry)
+            self._saved_entries.append((raw,color,plot_item,entry))
+            self.color_index+=1; self.input_func.clear()
+        except Exception as ex:
+            QMessageBox.warning(self,"Error",f"No se pudo graficar:\n{ex}")
+
+    def _get_func(self):
+        raw=self.input_func.text().strip()
+        if not raw: raise ValueError("Escribe o pega una función primero.")
+        return try_parse(raw)
+
+    def calcular_integral(self):
+        try:
+            x,expr=self._get_func()
+            a=float(self.input_a.text()); b=float(self.input_b.text())
+            res=sp.integrate(expr,(x,a,b)); val=float(res.evalf())
+            QMessageBox.information(self,"Integral Exacta",
+                f"∫ f(x) dx   de  a={a}  a  b={b}\n\nExpresión:  {res}\nValor:  {val:.10f}")
+        except Exception as e: QMessageBox.warning(self,"Error",str(e))
+
+    def calcular_riemann(self):
+        try:
+            x,expr=self._get_func()
+            a=float(self.input_a.text()); b=float(self.input_b.text()); n=int(self.input_n.text())
+            f=sp.lambdify(x,expr,"numpy"); dx=(b-a)/n
+            cs,hs,s=[],[],0
+            for i in range(n):
+                xi=a+i*dx; yi=float(f(xi)); s+=yi*dx
+                cs.append(xi+dx/2); hs.append(yi)
+            self.graph.addItem(BarGraphItem(
+                x=np.array(cs),height=np.array(hs),width=dx,
+                brush=(26,115,232,55),pen=pg.mkPen('#1a73e8',width=1.2)))
+            QMessageBox.information(self,"Suma de Riemann",f"n={n}\n\nÁrea ≈  {s:.10f}")
+        except Exception as e: QMessageBox.warning(self,"Error",str(e))
+
+    def calcular_trapecio(self):
+        try:
+            x,expr=self._get_func()
+            a=float(self.input_a.text()); b=float(self.input_b.text()); n=int(self.input_n.text())
+            f=sp.lambdify(x,expr,"numpy"); dx=(b-a)/n
+            s=(f(a)+f(b))/2
+            for i in range(1,n): s+=f(a+i*dx)
+            res=s*dx
+            Xt=np.linspace(a,b,n+1); Yt=f(Xt)
+            c=pg.PlotCurveItem(Xt,Yt,pen=pg.mkPen('#188038',width=2))
+            base=pg.PlotCurveItem(Xt,np.zeros_like(Xt))
+            self.graph.addItem(c)
+            self.graph.addItem(FillBetweenItem(c,base,brush=(24,128,56,55)))
+            for xi,yi in zip(Xt,Yt):
+                self.graph.plot([xi,xi],[0,float(yi)],
+                    pen=pg.mkPen('#188038',width=1,style=Qt.PenStyle.DashLine))
+            QMessageBox.information(self,"Regla del Trapecio",f"n={n}\n\nÁrea ≈  {res:.10f}")
+        except Exception as e: QMessageBox.warning(self,"Error",str(e))
+
+    def mostrar_area(self):
+        try:
+            x,expr=self._get_func()
+            a=float(self.input_a.text()); b=float(self.input_b.text())
+            f=sp.lambdify(x,expr,"numpy")
+            X=np.linspace(a,b,1200); Y=f(X)
+            c=pg.PlotCurveItem(X,Y,pen=pg.mkPen('#e37400',width=2))
+            self.graph.addItem(c)
+            self.graph.addItem(FillBetweenItem(
+                c,pg.PlotCurveItem(X,np.zeros_like(X)),brush=(227,116,0,70)))
+        except Exception as e: QMessageBox.warning(self,"Error",str(e))
+
+    def clear_graph(self):
+        self.graph.clear()
+        for _,_,_,w in self._saved_entries: w.setParent(None)
+        self._saved_entries=[]; self._preview_item=None
+        self.color_index=0; self._init_axes()
+
+
+if __name__=="__main__":
+    app=QApplication(sys.argv)
+    pg.setConfigOptions(antialias=True)
+    w=GeoIntegral()
+    w.show()
+    sys.exit(app.exec())
